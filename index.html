@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SkinnyPigeon</title>
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+    }
+
+    #container {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    #hero {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1.2rem;
+      padding: 3rem 2rem;
+    }
+
+    #hero a {
+      color: #111;
+      text-decoration: none;
+      font-size: 1.3rem;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      border-bottom: 1.5px solid #111;
+      padding-bottom: 2px;
+      transition: opacity 0.2s;
+    }
+
+    #hero a:hover { opacity: 0.4; }
+
+    #hint {
+      color: #bbb;
+      font-size: 0.78rem;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      transition: opacity 0.4s;
+    }
+
+    #game-wrap {
+      position: relative;
+      width: 100%;
+      overflow: hidden;
+      line-height: 0;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+    }
+
+    #overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+
+    #msg {
+      text-align: center;
+      color: #555;
+      font-size: 0.85rem;
+      line-height: 1.9;
+      background: rgba(255, 255, 255, 0.85);
+      padding: 0.55rem 1.5rem;
+      border-radius: 8px;
+      backdrop-filter: blur(4px);
+    }
+
+    #score {
+      position: absolute;
+      top: 12px;
+      right: 18px;
+      font-family: 'Courier New', monospace;
+      font-size: 0.88rem;
+      color: #999;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+
+<div id="container">
+<div id="hero">
+  <a href="https://github.com/SkinnyPigeon" target="_blank" rel="noopener noreferrer">
+    github.com/SkinnyPigeon
+  </a>
+  <span id="hint">— press space to play —</span>
+</div>
+
+<div id="game-wrap">
+  <canvas id="c"></canvas>
+  <div id="overlay"><div id="msg"></div></div>
+  <div id="score">00000</div>
+</div>
+</div><!-- /#container -->
+
+<script>
+(() => {
+  // ┌─────────────────────────────────────────────────────────────────────────┐
+  // │  CONFIG — tweak these values to adjust sizes and positions              │
+  // └─────────────────────────────────────────────────────────────────────────┘
+  const CFG = {
+    canvasH:            280,  // total canvas height (px)
+
+    // Grass
+    grassH:              80,  // displayed grass strip height (px)
+    grassFromBottom:      0,  // extra padding below the grass (px)
+
+    // Phil
+    philH:              100,  // Phil's displayed height (px)
+    philXRatio:        0.12,  // Phil's horizontal position as a fraction of canvas width
+    philFrames:           4,  // number of frames in the sprite sheet
+    philFrameDelay:       7,  // canvas-frames between sprite advances while playing
+    philFrameDelayIdle:  14,  // canvas-frames between sprite advances while idle
+    philGroundOffset:    60,  // px to sink Phil below the grass top (higher = lower on screen)
+
+    // Moon obstacle
+    moonGroundOffset:    30,  // px to sink the moon into the grass when landed (higher = lower on screen)
+    moonFallFrom:         1.2,  // how many canvas-heights above the top moons spawn (bigger = longer entry fall)
+    moonH:               60,  // moon height when resting on the ground (px)
+    moonFallH:           52,  // moon height while falling (px) — slightly smaller for depth
+    moonFallSpeed:      3.5,  // downward speed while falling (px / canvas-frame)
+    moonFallDrift:      0.4,  // fraction of game speed applied as leftward drift while falling
+
+    // Physics
+    gravity:           0.65,  // px / frame² added to vertical velocity each frame
+    jumpForce:          -15,  // initial vertical velocity on jump  (negative = up)
+
+    // Scroll speed
+    initSpeed:            4,  // starting scroll speed (px / frame)
+    maxSpeed:            13,  // maximum scroll speed (px / frame)
+    speedRate:        0.003,  // speed increase per canvas-frame
+
+    // Moon spawning
+    spawnMin:            80,  // minimum frames between spawns
+    spawnMax:           200,  // maximum frames between spawns
+  };
+  // ──────────────────────────────────────────────────────────────────────────
+
+  // Source sprite dimensions (change only if sprite files change)
+  const PHIL_SW = 1920, PHIL_SH = 320, PHIL_FRAMES = 4;
+  const GRASS_SW = 3448, GRASS_SH = 380;
+  const MOON_SW = 800,  MOON_SH = 752;
+
+  const canvas  = document.getElementById('c');
+  const ctx     = canvas.getContext('2d');
+  const scoreEl = document.getElementById('score');
+  const msgEl   = document.getElementById('msg');
+  const hintEl  = document.getElementById('hint');
+  const wrap    = document.getElementById('game-wrap');
+
+  // ─── Image loading ─────────────────────────────────────────────────────────
+  const imgs = {};
+  let loadCount = 0;
+  function loadImg(key, src) {
+    const img = new Image();
+    img.onload  = () => { if (++loadCount === 3) init(); };
+    img.onerror = () => console.warn('Could not load', src);
+    img.src = src;
+    imgs[key] = img;
+  }
+  loadImg('phil',  'assets/phil.png');
+  loadImg('grass', 'assets/grass.png');
+  loadImg('moon',  'assets/moon.png');
+
+  // ─── Derived layout values (set by resize()) ───────────────────────────────
+  let W, H;
+  let grassTileW;   // displayed width of one tiled grass image
+  let grassY;       // top-y of the grass strip on the canvas
+  let groundY;      // y level where sprites' feet rest  (equals grassY)
+  let philX;        // fixed horizontal position of Phil
+  let philW;        // displayed width of Phil (derived from height + frame aspect)
+
+  const philSrcFrameW = PHIL_SW / PHIL_FRAMES;  // source pixels per animation frame
+  const moonAspect    = MOON_SW / MOON_SH;
+
+  // ─── Game state ────────────────────────────────────────────────────────────
+  let state   = 'idle';   // 'idle' | 'playing' | 'dead'
+  let score   = 0;
+  let best    = 0;
+  let speed   = CFG.initSpeed;
+  let tick    = 0;
+  let spawnIn = CFG.spawnMax;
+  let grassX  = 0;
+
+  // Phil
+  let pY = 0, pVY = 0, pGround = true;
+  let pFrame = 0, pFTimer = 0;
+
+  // Moons: { x, y, w, h, vy, falling: bool, rot }
+  let moons = [];
+
+  // ─── Resize / layout ───────────────────────────────────────────────────────
+  function resize() {
+    W = wrap.clientWidth || window.innerWidth;
+    H = CFG.canvasH;
+    canvas.width  = W;
+    canvas.height = H;
+    canvas.style.height = H + 'px';
+    wrap.style.height   = H + 'px';
+
+    grassTileW = CFG.grassH * (GRASS_SW / GRASS_SH);
+    grassY     = H - CFG.grassH - CFG.grassFromBottom;
+    groundY    = grassY;
+
+    philW = CFG.philH * (philSrcFrameW / PHIL_SH);
+    philX = W * CFG.philXRatio;
+
+    if (pGround) pY = groundY - CFG.philH + CFG.philGroundOffset;
+  }
+
+  // ─── Game flow ─────────────────────────────────────────────────────────────
+  function startGame() {
+    state   = 'playing';
+    score   = 0;
+    speed   = CFG.initSpeed;
+    tick    = 0;
+    moons   = [];
+    spawnIn = (CFG.spawnMin + Math.random() * (CFG.spawnMax - CFG.spawnMin)) | 0;
+    pY      = groundY - CFG.philH + CFG.philGroundOffset;
+    pVY     = 0;
+    pGround = true;
+    pFrame  = 0;
+    pFTimer = 0;
+    msgEl.textContent      = '';
+    hintEl.style.opacity   = '0';
+    scoreEl.style.display  = 'block';
+    scoreEl.textContent    = '00000';
+  }
+
+  function die() {
+    state = 'dead';
+    if (score > best) best = score;
+    scoreEl.style.display = 'none';
+    const s = Math.floor(score), b = Math.floor(best);
+    msgEl.innerHTML =
+      `<strong>oh no!</strong><br>` +
+      `score: ${s}&nbsp;&nbsp;best: ${b}<br>` +
+      `<small style="color:#bbb">space / tap to try again</small>`;
+  }
+
+  function onAction() {
+    if (state === 'idle' || state === 'dead') { startGame(); return; }
+    if (pGround) { pVY = CFG.jumpForce; pGround = false; }
+  }
+
+  // ─── Input ─────────────────────────────────────────────────────────────────
+  document.addEventListener('keydown', e => {
+    if (e.code === 'Space') { e.preventDefault(); onAction(); }
+  });
+  canvas.addEventListener('pointerdown', e => { e.preventDefault(); onAction(); });
+
+  // ─── Spawn a moon ──────────────────────────────────────────────────────────
+  function spawnMoon() {
+    const h = CFG.moonFallH;
+    const w = h * moonAspect;
+    moons.push({
+      x: W + w,
+      y: -(H * CFG.moonFallFrom),  // start well above canvas for a dramatic entry
+      w, h,
+      vy:     CFG.moonFallSpeed + Math.random() * 1.5,
+      falling: true,
+      rot:    0,
+    });
+  }
+
+  // ─── Update ────────────────────────────────────────────────────────────────
+  function update() {
+    // Phil sprite animation (always runs regardless of state)
+    const fDelay = state === 'playing' ? CFG.philFrameDelay : CFG.philFrameDelayIdle;
+    if (++pFTimer >= fDelay) { pFTimer = 0; pFrame = (pFrame + 1) % CFG.philFrames; }
+
+    // Idle: just drift the grass gently
+    if (state === 'idle') {
+      grassX -= 1;
+      if (grassX < -grassTileW) grassX += grassTileW;
+      return;
+    }
+
+    // Phil physics — runs during playing AND dead (so he falls back if airborne)
+    const philRestY = groundY - CFG.philH + CFG.philGroundOffset;
+    if (!pGround) {
+      pVY += CFG.gravity;
+      pY  += pVY;
+      if (pY >= philRestY) {
+        pY = philRestY;
+        pVY = 0;
+        pGround = true;
+      }
+    }
+
+    if (state === 'dead') return;
+
+    // ── Playing only below this line ──────────────────────────────────────
+    tick++;
+    speed  = Math.min(CFG.maxSpeed, CFG.initSpeed + tick * CFG.speedRate);
+    score += speed * 0.02;
+    scoreEl.textContent = String(Math.floor(score)).padStart(5, '0');
+
+    // Scroll grass
+    grassX -= speed;
+    if (grassX < -grassTileW) grassX += grassTileW;
+
+    // Spawn moons
+    if (--spawnIn <= 0) {
+      spawnMoon();
+      const base = CFG.spawnMin + Math.random() * (CFG.spawnMax - CFG.spawnMin);
+      spawnIn = Math.max((CFG.spawnMin * 0.5) | 0, (base - speed * 3) | 0);
+    }
+
+    // Update each moon
+    const gMoonH = CFG.moonH;
+    const gMoonW = gMoonH * moonAspect;
+
+    for (let i = moons.length - 1; i >= 0; i--) {
+      const m = moons[i];
+
+      if (m.falling) {
+        m.y   += m.vy;
+        m.x   -= speed * CFG.moonFallDrift;
+        m.rot += 0.04;
+
+        if (m.y + m.h >= groundY) {
+          // Land — snap to ground, stop spinning
+          m.falling = false;
+          m.y = groundY - gMoonH + CFG.moonGroundOffset;
+          m.w = gMoonW;
+          m.h = gMoonH;
+          m.rot = m.rot; // keep landing rotation — no snap
+        }
+      } else {
+        // Scroll with the world
+        m.x -= speed;
+
+        // Collision detection with generous padding
+        const hPad  = philW   * 0.24;
+        const vPadT = CFG.philH * 0.14;
+        const vPadB = 3;
+        const px1 = philX  + hPad,    px2 = philX + philW - hPad;
+        const py1 = pY     + vPadT,   py2 = pY + CFG.philH - vPadB;
+        const mPad = m.w * 0.1;
+        const mx1 = m.x + mPad,       mx2 = m.x + m.w - mPad;
+        const my1 = m.y,               my2 = m.y + m.h;
+
+        if (px2 > mx1 && px1 < mx2 && py2 > my1 && py1 < my2) {
+          die();
+          return;
+        }
+      }
+
+      // Remove once off the left edge
+      if (m.x + m.w < 0) moons.splice(i, 1);
+    }
+  }
+
+  // ─── Draw ──────────────────────────────────────────────────────────────────
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+
+    // Phil — drawn first so grass overlaps him (behind grass)
+    ctx.drawImage(
+      imgs.phil,
+      pFrame * philSrcFrameW, 0, philSrcFrameW, PHIL_SH,
+      philX, pY, philW, CFG.philH
+    );
+
+    // Landed moons — also behind the grass so they blend in
+    for (const m of moons) {
+      if (!m.falling) drawMoon(m);
+    }
+
+    // Grass — tiled horizontally (on top of Phil and landed moons)
+    let gx = grassX;
+    if (gx > 0) gx -= grassTileW;
+    for (let x = gx; x < W; x += grassTileW) {
+      ctx.drawImage(imgs.grass, x, grassY, grassTileW, CFG.grassH);
+    }
+
+    // Falling moons — in front of grass so they're visible coming in
+    for (const m of moons) {
+      if (m.falling) drawMoon(m);
+    }
+  }
+
+  function drawMoon(m) {
+    ctx.save();
+    ctx.translate(m.x + m.w / 2, m.y + m.h / 2);
+    if (m.rot !== 0) ctx.rotate(m.rot);
+    ctx.drawImage(imgs.moon, -m.w / 2, -m.h / 2, m.w, m.h);
+    ctx.restore();
+  }
+
+  // ─── Main loop ─────────────────────────────────────────────────────────────
+  function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // ─── Init ──────────────────────────────────────────────────────────────────
+  function init() {
+    resize();
+    loop();
+  }
+
+  window.addEventListener('resize', () => {
+    resize();
+    if (state !== 'playing') draw();
+  });
+})();
+</script>
+</body>
+</html>
