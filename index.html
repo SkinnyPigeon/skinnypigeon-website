@@ -207,9 +207,6 @@
   let spawnIn = CFG.spawnMax;
   let grassX  = 0;
 
-  // Screen shake
-  let shakeFrames = 0, shakeMag = 0;
-
   // Phil
   let pY = 0, pVY = 0, pGround = true;
   let pFrame = 0, pFTimer = 0;
@@ -400,7 +397,6 @@
           m.h = gMoonH;
           m.rot = m.rot; // keep landing rotation — no snap
           spawnExplosion(m.x + m.w / 2, groundY);
-          shakeFrames = 14; shakeMag = 7;  // trigger screen shake
         }
       } else {
         // Scroll with the world
@@ -430,18 +426,6 @@
   // ─── Draw ──────────────────────────────────────────────────────────────────
   function draw() {
     ctx.clearRect(0, 0, W, H);
-
-    // Screen shake — translate the entire canvas context
-    if (shakeFrames > 0) {
-      const t = shakeFrames / 14;
-      const dx = (Math.random() - 0.5) * shakeMag * t;
-      const dy = (Math.random() - 0.5) * shakeMag * t;
-      ctx.save();
-      ctx.translate(dx, dy);
-      shakeFrames--;
-    } else {
-      ctx.save(); // always save so restore below is unconditional
-    }
 
     // Parallax stars — drawn first, behind everything
     const starScroll = state === 'playing' ? speed : (state === 'idle' ? 1 : 0);
@@ -484,8 +468,6 @@
 
     // Explosion particles — on top of everything
     drawParticles('explosion');
-
-    ctx.restore(); // end screen shake transform
   }
 
   function drawMoon(m) {
