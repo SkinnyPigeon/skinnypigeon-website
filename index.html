@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/png" href="assets/favicon.png" />
   <title>SkinnyPigeon</title>
   <style>
     *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
@@ -49,6 +50,12 @@
       letter-spacing: 0.1em;
       text-transform: uppercase;
       transition: opacity 0.4s;
+      animation: pulse-hint 2s ease-in-out infinite;
+    }
+
+    @keyframes pulse-hint {
+      0%, 100% { opacity: 0.5; }
+      50%       { opacity: 1; }
     }
 
     #game-wrap {
@@ -145,12 +152,12 @@
 
     // Scroll speed
     initSpeed:            4,  // starting scroll speed (px / frame)
-    maxSpeed:            13,  // maximum scroll speed (px / frame)
+    maxSpeed:           130,  // maximum scroll speed (px / frame)
     speedRate:        0.003,  // speed increase per canvas-frame
 
     // Moon spawning
-    spawnMin:            80,  // minimum frames between spawns
-    spawnMax:           200,  // maximum frames between spawns
+    spawnMin:            70,  // minimum frames between spawns
+    spawnMax:           180,  // maximum frames between spawns
   };
   // ──────────────────────────────────────────────────────────────────────────
 
@@ -194,11 +201,14 @@
   // ─── Game state ────────────────────────────────────────────────────────────
   let state   = 'idle';   // 'idle' | 'playing' | 'dead'
   let score   = 0;
-  let best    = 0;
+  let best    = parseInt(localStorage.getItem('skinnyBest') || '0', 10);
   let speed   = CFG.initSpeed;
   let tick    = 0;
   let spawnIn = CFG.spawnMax;
   let grassX  = 0;
+
+  // Screen shake
+  let shakeFrames = 0, shakeMag = 0;
 
   // Phil
   let pY = 0, pVY = 0, pGround = true;
@@ -209,6 +219,36 @@
 
   // Particles: trail puffs and landing explosions
   let particles = [];
+
+  const STAR_COLORS = [
+    '#ff6b00', '#ff9200', '#ffcc00', '#ffe000', '#ff8800', // flames
+    '#ff4400',                                             // deep ember
+    '#e8e4dc', '#d4cfc5', '#f0ede8',                       // smoke
+  ];
+
+  // ─── Parallax stars (generated once, never change) ─────────────────────────
+  const STARS = [];
+  function buildStars() {
+    // Three depth layers: slow/mid/fast, different sizes and opacities
+    const layers = [
+      { count: 18, speedFrac: 0.08, rMin: 1,   rMax: 2.5, alpha: 0.18 },
+      { count: 12, speedFrac: 0.18, rMin: 2,   rMax: 4,   alpha: 0.28 },
+      { count:  6, speedFrac: 0.30, rMin: 3.5, rMax: 6,   alpha: 0.20 },
+    ];
+    for (const l of layers) {
+      for (let i = 0; i < l.count; i++) {
+        STARS.push({
+          x:         Math.random(),
+          y:         Math.random() * 0.72,
+          r:         l.rMin + Math.random() * (l.rMax - l.rMin),
+          speedFrac: l.speedFrac,
+          alpha:     l.alpha * (0.6 + Math.random() * 0.8),
+          ox:        Math.random(),
+          color:     STAR_COLORS[Math.floor(Math.random() * STAR_COLORS.length)],
+        });
+      }
+    }
+  }
 
   // ─── Resize / layout ───────────────────────────────────────────────────────
   function resize() {
@@ -251,7 +291,10 @@
 
   function die() {
     state = 'dead';
-    if (score > best) best = score;
+    if (score > best) {
+      best = score;
+      localStorage.setItem('skinnyBest', Math.floor(best).toString());
+    }
     scoreEl.style.display = 'none';
     const s = Math.floor(score), b = Math.floor(best);
     msgEl.innerHTML =
@@ -357,6 +400,7 @@
           m.h = gMoonH;
           m.rot = m.rot; // keep landing rotation — no snap
           spawnExplosion(m.x + m.w / 2, groundY);
+          shakeFrames = 14; shakeMag = 7;  // trigger screen shake
         }
       } else {
         // Scroll with the world
@@ -387,7 +431,31 @@
   function draw() {
     ctx.clearRect(0, 0, W, H);
 
-    // Phil — drawn first so grass overlaps him (behind grass)
+    // Screen shake — translate the entire canvas context
+    if (shakeFrames > 0) {
+      const t = shakeFrames / 14;
+      const dx = (Math.random() - 0.5) * shakeMag * t;
+      const dy = (Math.random() - 0.5) * shakeMag * t;
+      ctx.save();
+      ctx.translate(dx, dy);
+      shakeFrames--;
+    } else {
+      ctx.save(); // always save so restore below is unconditional
+    }
+
+    // Parallax stars — drawn first, behind everything
+    const starScroll = state === 'playing' ? speed : (state === 'idle' ? 1 : 0);
+    for (const s of STARS) {
+      s.ox -= (starScroll * s.speedFrac) / W;
+      if (s.ox < 0) s.ox += 1;
+      const sx = ((s.x + s.ox) % 1) * W;
+      const sy = s.y * H;
+      ctx.globalAlpha = s.alpha;
+      ctx.beginPath(); ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
+      ctx.fillStyle = s.color;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
     ctx.drawImage(
       imgs.phil,
       pFrame * philSrcFrameW, 0, philSrcFrameW, PHIL_SH,
@@ -416,6 +484,8 @@
 
     // Explosion particles — on top of everything
     drawParticles('explosion');
+
+    ctx.restore(); // end screen shake transform
   }
 
   function drawMoon(m) {
@@ -539,6 +609,7 @@
 
   // ─── Init ──────────────────────────────────────────────────────────────────
   function init() {
+    buildStars();
     resize();
     loop();
   }
