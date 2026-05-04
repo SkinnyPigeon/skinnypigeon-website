@@ -646,10 +646,25 @@
     }
   }
 
-  // ─── Main loop ─────────────────────────────────────────────────────────────
-  function loop() {
-    update();
-    updateParticles();
+  // ─── Main loop (fixed timestep — always 60 logic ticks/sec, draw at display Hz) ────
+  const TICK_MS = 1000 / 60;  // ~16.67 ms per logic tick
+  let lastTime    = 0;
+  let accumulator = 0;
+
+  function loop(ts) {
+    if (lastTime) {
+      accumulator += ts - lastTime;
+      // Cap catch-up to 5 ticks so a background tab doesn't explode on refocus
+      accumulator = Math.min(accumulator, TICK_MS * 5);
+    }
+    lastTime = ts;
+
+    while (accumulator >= TICK_MS) {
+      update();
+      updateParticles();
+      accumulator -= TICK_MS;
+    }
+
     draw();
     requestAnimationFrame(loop);
   }
@@ -658,7 +673,7 @@
   function init() {
     buildStars();
     resize();
-    loop();
+    requestAnimationFrame(loop);
   }
 
   window.addEventListener('resize', () => {
