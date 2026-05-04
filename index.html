@@ -343,14 +343,15 @@
   }
 
   // ─── Update ────────────────────────────────────────────────────────────────
-  function update() {
-    // Phil sprite animation (always runs regardless of state)
+  function update(dt) {
+    // Phil sprite animation
     const fDelay = state === 'playing' ? CFG.philFrameDelay : CFG.philFrameDelayIdle;
-    if (++pFTimer >= fDelay) { pFTimer = 0; pFrame = (pFrame + 1) % CFG.philFrames; }
+    pFTimer += dt;
+    if (pFTimer >= fDelay) { pFTimer = 0; pFrame = (pFrame + 1) % CFG.philFrames; }
 
     // Idle: just drift the grass gently
     if (state === 'idle') {
-      grassX -= 1;
+      grassX -= dt;
       if (grassX < -grassTileW) grassX += grassTileW;
       return;
     }
@@ -358,8 +359,8 @@
     // Phil physics — runs during playing AND dead (so he falls back if airborne)
     const philRestY = groundY - CFG.philH + CFG.philGroundOffset;
     if (!pGround) {
-      pVY += CFG.gravity;
-      pY  += pVY;
+      pVY += CFG.gravity * dt;
+      pY  += pVY * dt;
       if (pY >= philRestY) {
         pY = philRestY;
         pVY = 0;
@@ -367,25 +368,27 @@
         pHasDoubleJump = true;  // restore on landing
       }
     }
-    if (pDJCooldown > 0) pDJCooldown--;
+    if (pDJCooldown > 0) pDJCooldown -= dt;
+    if (pDJCooldown < 0) pDJCooldown = 0;
 
     if (state === 'dead') return;
 
     // ── Playing only below this line ──────────────────────────────────────
-    tick++;
+    tick += dt;
     speed  = Math.min(CFG.maxSpeed, CFG.initSpeed + tick * CFG.speedRate);
-    score += speed * 0.02;
+    score += speed * 0.02 * dt;
     scoreEl.textContent = String(Math.floor(score)).padStart(5, '0');
 
     // Scroll grass
-    grassX -= speed;
+    grassX -= speed * dt;
     if (grassX < -grassTileW) grassX += grassTileW;
 
     // Spawn moons
-    if (--spawnIn <= 0) {
+    spawnIn -= dt;
+    if (spawnIn <= 0) {
       spawnMoon();
       const base = CFG.spawnMin + Math.random() * (CFG.spawnMax - CFG.spawnMin);
-      spawnIn = Math.max((CFG.spawnMin * 0.5) | 0, (base - speed * 3) | 0);
+      spawnIn = Math.max(CFG.spawnMin * 0.5, base - speed * 3);
     }
 
     // Update each moon
@@ -396,15 +399,18 @@
       const m = moons[i];
 
       if (m.falling) {
-        m.y   += m.vy;
-        m.x   -= speed * CFG.moonFallDrift;
-        m.rot += 0.04;
-        m.trailTimer++;
+        m.y   += m.vy * dt;
+        m.x   -= speed * CFG.moonFallDrift * dt;
+        m.rot += 0.04 * dt;
+        m.trailTimer += dt;
 
-        // Spawn trail puffs once moon enters the visible area
-        if (m.trailTimer % 2 === 0 && m.y > -(H * 0.35)) {
-          spawnTrail(m);
-          if (Math.random() < 0.45) spawnTrail(m);
+        // Spawn trail puffs using an accumulator so rate is dt-independent
+        if (m.trailTimer >= 2) {
+          m.trailTimer -= 2;
+          if (m.y > -(H * 0.35)) {
+            spawnTrail(m);
+            if (Math.random() < 0.45) spawnTrail(m);
+          }
         }
 
         if (m.y + m.h >= groundY) {
@@ -418,7 +424,7 @@
         }
       } else {
         // Scroll with the world
-        m.x -= speed;
+        m.x -= speed * dt;
 
         // Collision detection with generous padding
         const hPad  = philW   * 0.24;
@@ -446,10 +452,8 @@
     ctx.clearRect(0, 0, W, H);
 
     // Parallax stars — drawn first, behind everything
-    const starScroll = state === 'playing' ? speed : (state === 'idle' ? 1 : 0);
+    // (positions are updated in updateStars each frame)
     for (const s of STARS) {
-      s.ox -= (starScroll * s.speedFrac) / W;
-      if (s.ox < 0) s.ox += 1;
       const sx = ((s.x + s.ox) % 1) * W;
       const sy = s.y * H;
       ctx.globalAlpha = s.alpha;
@@ -597,15 +601,15 @@
     }
   }
 
-  function updateParticles() {
+  function updateParticles(dt) {
     const scroll = state === 'playing' ? speed : 0;
     for (let i = particles.length - 1; i >= 0; i--) {
       const p = particles[i];
-      p.life++;
+      p.life += dt;
       if (p.life >= p.maxLife) { particles.splice(i, 1); continue; }
-      p.x -= scroll;
-      if (p.type === 'puff')  { p.x += p.vx; p.y += p.vy; p.r += (p.maxR - p.r) * 0.06; }
-      if (p.type === 'chunk') { p.x += p.vx; p.y += p.vy; p.vy += p.gravity; }
+      p.x -= scroll * dt;
+      if (p.type === 'puff')  { p.x += p.vx * dt; p.y += p.vy * dt; p.r += (p.maxR - p.r) * 0.06 * dt; }
+      if (p.type === 'chunk') { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += p.gravity * dt; }
     }
   }
 
@@ -646,25 +650,27 @@
     }
   }
 
-  // ─── Main loop (fixed timestep — always 60 logic ticks/sec, draw at display Hz) ────
-  const TICK_MS = 1000 / 60;  // ~16.67 ms per logic tick
-  let lastTime    = 0;
-  let accumulator = 0;
+  // ─── Main loop (delta-time scaled — smooth at any refresh rate) ─────────────
+  const TICK_MS = 1000 / 60;
+  let lastTime = 0;
+
+  function updateStars(dt) {
+    const starScroll = state === 'playing' ? speed : (state === 'idle' ? 1 : 0);
+    for (const s of STARS) {
+      s.ox -= (starScroll * s.speedFrac * dt) / W;
+      if (s.ox < 0) s.ox += 1;
+    }
+  }
 
   function loop(ts) {
-    if (lastTime) {
-      accumulator += ts - lastTime;
-      // Cap catch-up to 5 ticks so a background tab doesn't explode on refocus
-      accumulator = Math.min(accumulator, TICK_MS * 5);
-    }
+    const rawDt = lastTime ? (ts - lastTime) / TICK_MS : 1;
     lastTime = ts;
+    // Clamp: prevents spiral-of-death if tab was backgrounded
+    const dt = Math.min(rawDt, 3);
 
-    while (accumulator >= TICK_MS) {
-      update();
-      updateParticles();
-      accumulator -= TICK_MS;
-    }
-
+    update(dt);
+    updateParticles(dt);
+    updateStars(dt);
     draw();
     requestAnimationFrame(loop);
   }
