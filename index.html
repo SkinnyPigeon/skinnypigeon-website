@@ -204,8 +204,11 @@
   let pY = 0, pVY = 0, pGround = true;
   let pFrame = 0, pFTimer = 0;
 
-  // Moons: { x, y, w, h, vy, falling: bool, rot }
+  // Moons: { x, y, w, h, vy, falling: bool, rot, trailTimer }
   let moons = [];
+
+  // Particles: trail puffs and landing explosions
+  let particles = [];
 
   // ─── Resize / layout ───────────────────────────────────────────────────────
   function resize() {
@@ -232,7 +235,8 @@
     score   = 0;
     speed   = CFG.initSpeed;
     tick    = 0;
-    moons   = [];
+    moons     = [];
+    particles = [];
     spawnIn = (CFG.spawnMin + Math.random() * (CFG.spawnMax - CFG.spawnMin)) | 0;
     pY      = groundY - CFG.philH + CFG.philGroundOffset;
     pVY     = 0;
@@ -275,9 +279,10 @@
       x: W + w,
       y: -(H * CFG.moonFallFrom),  // start well above canvas for a dramatic entry
       w, h,
-      vy:     CFG.moonFallSpeed + Math.random() * 1.5,
-      falling: true,
-      rot:    0,
+      vy:          CFG.moonFallSpeed + Math.random() * 1.5,
+      falling:      true,
+      rot:          0,
+      trailTimer:   0,
     });
   }
 
@@ -336,6 +341,13 @@
         m.y   += m.vy;
         m.x   -= speed * CFG.moonFallDrift;
         m.rot += 0.04;
+        m.trailTimer++;
+
+        // Spawn trail puffs once moon enters the visible area
+        if (m.trailTimer % 2 === 0 && m.y > -(H * 0.35)) {
+          spawnTrail(m);
+          if (Math.random() < 0.45) spawnTrail(m);
+        }
 
         if (m.y + m.h >= groundY) {
           // Land — snap to ground, stop spinning
@@ -344,6 +356,7 @@
           m.w = gMoonW;
           m.h = gMoonH;
           m.rot = m.rot; // keep landing rotation — no snap
+          spawnExplosion(m.x + m.w / 2, groundY);
         }
       } else {
         // Scroll with the world
@@ -393,10 +406,16 @@
       ctx.drawImage(imgs.grass, x, grassY, grassTileW, CFG.grassH);
     }
 
+    // Trail particles — behind falling moons so the moon sits on top of its own smoke
+    drawParticles('trail');
+
     // Falling moons — in front of grass so they're visible coming in
     for (const m of moons) {
       if (m.falling) drawMoon(m);
     }
+
+    // Explosion particles — on top of everything
+    drawParticles('explosion');
   }
 
   function drawMoon(m) {
@@ -407,9 +426,113 @@
     ctx.restore();
   }
 
+  // ─── Particle system ───────────────────────────────────────────────────────
+  function spawnTrail(m) {
+    const isFlame = Math.random() < 0.55;
+    const r = 5 + Math.random() * 7;
+    const cols = isFlame
+      ? ['#ff6b00', '#ff9200', '#ffcc00']
+      : ['#e8e4dc', '#d4cfc5', '#f0ede8'];
+    particles.push({
+      type: 'puff', layer: 'trail',
+      x: m.x + m.w * 0.5 + (Math.random() - 0.5) * m.w * 0.4,
+      y: m.y + m.h * 0.15 + (Math.random() - 0.5) * 10,
+      vx: (Math.random() - 0.5) * 1.2,
+      vy: -0.5 - Math.random() * 0.8,
+      r, maxR: r * 2.2,
+      life: 0, maxLife: (22 + Math.random() * 20) | 0,
+      color: cols[Math.floor(Math.random() * cols.length)],
+    });
+  }
+
+  function spawnExplosion(cx, cy) {
+    // Shockwave ring
+    particles.push({ type: 'ring', layer: 'explosion', x: cx, y: cy, r: 4, maxR: 60, life: 0, maxLife: 20 });
+    // Starburst spikes
+    const count = 8 + (Math.random() * 4 | 0);
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      particles.push({
+        type: 'ray', layer: 'explosion',
+        x: cx, y: cy, angle,
+        len: 0, maxLen: 22 + Math.random() * 24,
+        width: 4 + Math.random() * 4,
+        life: 0, maxLife: (18 + Math.random() * 10) | 0,
+        color: Math.random() < 0.6 ? '#ffe000' : '#ff8800',
+      });
+    }
+    // Flying debris
+    for (let i = 0; i < 12; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 2 + Math.random() * 3.5;
+      particles.push({
+        type: 'chunk', layer: 'explosion',
+        x: cx + (Math.random() - 0.5) * 14, y: cy,
+        vx: Math.cos(angle) * spd,
+        vy: Math.sin(angle) * spd - 2.5,
+        gravity: 0.22,
+        r: 4 + Math.random() * 5,
+        life: 0, maxLife: (20 + Math.random() * 14) | 0,
+        color: i < 7
+          ? ['#ff4400','#ff8800','#ffcc00'][Math.floor(Math.random() * 3)]
+          : ['#e8e8e8','#b8b8b8'][Math.floor(Math.random() * 2)],
+      });
+    }
+  }
+
+  function updateParticles() {
+    const scroll = state === 'playing' ? speed : 0;
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life++;
+      if (p.life >= p.maxLife) { particles.splice(i, 1); continue; }
+      p.x -= scroll;
+      if (p.type === 'puff')  { p.x += p.vx; p.y += p.vy; p.r += (p.maxR - p.r) * 0.06; }
+      if (p.type === 'chunk') { p.x += p.vx; p.y += p.vy; p.vy += p.gravity; }
+    }
+  }
+
+  function drawParticles(layer) {
+    for (const p of particles) {
+      if (p.layer !== layer) continue;
+      const t = p.life / p.maxLife;
+      ctx.save();
+      if (p.type === 'puff') {
+        const alpha = t < 0.2 ? t / 0.2 : 1 - (t - 0.2) / 0.8;
+        ctx.globalAlpha = Math.max(0, alpha) * 0.88;
+        ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.5, p.r), 0, Math.PI * 2);
+        ctx.fillStyle = p.color; ctx.fill();
+        ctx.strokeStyle = '#1a1a1a'; ctx.lineWidth = 2.5; ctx.stroke();
+      } else if (p.type === 'ring') {
+        const r = p.r + (p.maxR - p.r) * t;
+        ctx.globalAlpha = (1 - t) * 0.9;
+        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.strokeStyle = '#1a1a1a'; ctx.lineWidth = 3.5; ctx.stroke();
+      } else if (p.type === 'ray') {
+        const prog = t < 0.45 ? t / 0.45 : 1 - (t - 0.45) / 0.55;
+        const len = p.maxLen * prog;
+        if (len < 1) { ctx.restore(); continue; }
+        const hw = (p.width * (1 - t * 0.55)) / 2;
+        ctx.globalAlpha = prog * 0.95;
+        ctx.translate(p.x, p.y); ctx.rotate(p.angle);
+        ctx.beginPath(); ctx.moveTo(2, -hw); ctx.lineTo(len, 0); ctx.lineTo(2, hw); ctx.closePath();
+        ctx.fillStyle = p.color; ctx.fill();
+        ctx.strokeStyle = '#1a1a1a'; ctx.lineWidth = 1.5; ctx.stroke();
+      } else if (p.type === 'chunk') {
+        const r = Math.max(0.5, p.r * (1 - t * 0.45));
+        ctx.globalAlpha = 1 - t * 0.85;
+        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = p.color; ctx.fill();
+        ctx.strokeStyle = '#1a1a1a'; ctx.lineWidth = 2; ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   // ─── Main loop ─────────────────────────────────────────────────────────────
   function loop() {
     update();
+    updateParticles();
     draw();
     requestAnimationFrame(loop);
   }
