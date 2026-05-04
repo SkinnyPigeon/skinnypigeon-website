@@ -124,7 +124,7 @@
   // │  CONFIG — tweak these values to adjust sizes and positions              │
   // └─────────────────────────────────────────────────────────────────────────┘
   const CFG = {
-    canvasH:            280,  // total canvas height (px)
+    canvasH:            420,  // total canvas height (px)
 
     // Grass
     grassH:              80,  // displayed grass strip height (px)
@@ -149,6 +149,8 @@
     // Physics
     gravity:           0.65,  // px / frame² added to vertical velocity each frame
     jumpForce:          -15,  // initial vertical velocity on jump  (negative = up)
+    doubleJumpForce:    -12,  // slightly weaker second jump
+    doubleJumpCooldown: 120,  // frames before double jump recharges (120 = 2s at 60fps)
 
     // Scroll speed
     initSpeed:            4,  // starting scroll speed (px / frame)
@@ -210,6 +212,8 @@
   // Phil
   let pY = 0, pVY = 0, pGround = true;
   let pFrame = 0, pFTimer = 0;
+  let pHasDoubleJump = true;   // available for this airtime
+  let pDJCooldown   = 0;       // frames remaining on cooldown (0 = ready)
 
   // Moons: { x, y, w, h, vy, falling: bool, rot, trailTimer }
   let moons = [];
@@ -280,6 +284,8 @@
     pGround = true;
     pFrame  = 0;
     pFTimer = 0;
+    pHasDoubleJump = true;
+    pDJCooldown    = 0;
     msgEl.textContent      = '';
     hintEl.style.opacity   = '0';
     scoreEl.style.display  = 'block';
@@ -302,7 +308,17 @@
 
   function onAction() {
     if (state === 'idle' || state === 'dead') { startGame(); return; }
-    if (pGround) { pVY = CFG.jumpForce; pGround = false; }
+    if (pGround) {
+      // First jump
+      pVY    = CFG.jumpForce;
+      pGround = false;
+      pHasDoubleJump = true;   // reset double-jump when leaving the ground
+    } else if (pHasDoubleJump && pDJCooldown === 0) {
+      // Double jump
+      pVY = CFG.doubleJumpForce;
+      pHasDoubleJump = false;
+      pDJCooldown    = CFG.doubleJumpCooldown;
+    }
   }
 
   // ─── Input ─────────────────────────────────────────────────────────────────
@@ -348,8 +364,10 @@
         pY = philRestY;
         pVY = 0;
         pGround = true;
+        pHasDoubleJump = true;  // restore on landing
       }
     }
+    if (pDJCooldown > 0) pDJCooldown--;
 
     if (state === 'dead') return;
 
@@ -445,6 +463,53 @@
       pFrame * philSrcFrameW, 0, philSrcFrameW, PHIL_SH,
       philX, pY, philW, CFG.philH
     );
+
+    // Double-jump cooldown bar above Phil's head
+    if (state === 'playing' && pDJCooldown > 0) {
+      const barW  = philW * 0.7;
+      const barH  = 5;
+      const barX  = philX + (philW - barW) / 2;
+      const barY  = pY - 11;
+      const frac  = 1 - pDJCooldown / CFG.doubleJumpCooldown; // 0=just used, 1=ready
+      const fillW = barW * frac;
+
+      // Colour: red (0%) → yellow (50%) → green (100%)
+      let r, g;
+      if (frac < 0.5) {
+        r = 220; g = Math.round(frac * 2 * 200);
+      } else {
+        r = Math.round((1 - (frac - 0.5) * 2) * 220); g = 200;
+      }
+      const fillColor = `rgb(${r},${g},30)`;
+
+      // Fade out as it finishes (last 20%)
+      const alpha = frac > 0.8 ? (1 - frac) / 0.2 : 1;
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.9;
+
+      // Background track
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.beginPath();
+      ctx.roundRect(barX, barY, barW, barH, 3);
+      ctx.fill();
+
+      // Fill
+      if (fillW > 0) {
+        ctx.fillStyle = fillColor;
+        ctx.beginPath();
+        ctx.roundRect(barX, barY, fillW, barH, 3);
+        ctx.fill();
+      }
+
+      // Cel outline
+      ctx.strokeStyle = '#1a1a1a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(barX, barY, barW, barH, 3);
+      ctx.stroke();
+
+      ctx.restore();
+    }
 
     // Landed moons — also behind the grass so they blend in
     for (const m of moons) {
